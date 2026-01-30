@@ -1010,6 +1010,40 @@ impl RealGitRepository {
     }
 }
 
+/// Opens a git repository, automatically selecting the appropriate backend.
+///
+/// For repositories using the reftable format (which will become the default in Git 3.0),
+/// this returns a CLI-based implementation since libgit2 doesn't support reftable.
+/// For standard repositories using the files backend, this returns a libgit2-based implementation.
+pub fn open_repository(
+    dotgit_path: &Path,
+    bundled_git_binary_path: Option<PathBuf>,
+    system_git_binary_path: Option<PathBuf>,
+    executor: BackgroundExecutor,
+) -> Option<Arc<dyn GitRepository>> {
+    // Check if this is a reftable repository
+    if crate::reftable::is_reftable_repo(dotgit_path) {
+        log::info!(
+            "Detected reftable repository at {:?}, using CLI backend",
+            dotgit_path
+        );
+        return Some(Arc::new(crate::cli_repository::CliGitRepository::new(
+            dotgit_path,
+            bundled_git_binary_path,
+            system_git_binary_path,
+            executor,
+        )?));
+    }
+
+    // Standard repository - use libgit2 backend
+    Some(Arc::new(RealGitRepository::new(
+        dotgit_path,
+        bundled_git_binary_path,
+        system_git_binary_path,
+        executor,
+    )?))
+}
+
 #[derive(Clone, Debug)]
 pub struct GitRepositoryCheckpoint {
     pub commit_sha: Oid,
@@ -2968,7 +3002,7 @@ fn parse_initial_graph_output<'a>(
         .collect()
 }
 
-fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
+pub fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("--no-optional-locks"),
         OsString::from("status"),
@@ -2993,7 +3027,7 @@ fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
 }
 
 /// Temporarily git-ignore commonly ignored files and files over 2MB
-async fn exclude_files(git: &GitBinary) -> Result<GitExcludeOverride> {
+pub async fn exclude_files(git: &GitBinary) -> Result<GitExcludeOverride> {
     const MAX_SIZE: u64 = 2 * 1024 * 1024; // 2 MB
     let mut excludes = git.with_exclude_overrides().await?;
     excludes
@@ -3030,16 +3064,16 @@ async fn exclude_files(git: &GitBinary) -> Result<GitExcludeOverride> {
     Ok(excludes)
 }
 
-struct GitBinary {
+pub struct GitBinary {
     git_binary_path: PathBuf,
-    working_directory: PathBuf,
+    pub working_directory: PathBuf,
     executor: BackgroundExecutor,
     index_file_path: Option<PathBuf>,
     envs: HashMap<String, String>,
 }
 
 impl GitBinary {
-    fn new(
+    pub fn new(
         git_binary_path: PathBuf,
         working_directory: PathBuf,
         executor: BackgroundExecutor,
@@ -3066,7 +3100,7 @@ impl GitBinary {
         Ok(paths)
     }
 
-    fn envs(mut self, envs: HashMap<String, String>) -> Self {
+    pub fn envs(mut self, envs: HashMap<String, String>) -> Self {
         self.envs = envs;
         self
     }
@@ -3171,10 +3205,10 @@ impl GitBinary {
 
 #[derive(Error, Debug)]
 #[error("Git command failed:\n{stdout}{stderr}\n")]
-struct GitBinaryCommandError {
-    stdout: String,
-    stderr: String,
-    status: ExitStatus,
+pub struct GitBinaryCommandError {
+    pub stdout: String,
+    pub stderr: String,
+    pub status: ExitStatus,
 }
 
 async fn run_git_command(
@@ -3309,7 +3343,7 @@ impl MapSeekTarget<RepoPath> for RepoPathDescendants<'_> {
     }
 }
 
-fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
+pub fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
     let mut branches = Vec::new();
     for line in input.split('\n') {
         if line.is_empty() {
@@ -3398,7 +3432,7 @@ fn parse_upstream_track(upstream_track: &str) -> Result<UpstreamTracking> {
     }))
 }
 
-fn checkpoint_author_envs() -> HashMap<String, String> {
+pub fn checkpoint_author_envs() -> HashMap<String, String> {
     HashMap::from_iter([
         ("GIT_AUTHOR_NAME".to_string(), "Zed".to_string()),
         ("GIT_AUTHOR_EMAIL".to_string(), "hi@zed.dev".to_string()),
