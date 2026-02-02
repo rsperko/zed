@@ -621,6 +621,13 @@ pub trait GitRepository: Send + Sync {
     fn stash_entries(&self) -> BoxFuture<'_, Result<GitStash>>;
 
     fn branches(&self) -> BoxFuture<'_, Result<Vec<Branch>>>;
+    /// Returns only local branches (refs/heads/*) for fast initial loading.
+    /// Use this for responsive UI, then call branches() in background for full list.
+    fn local_branches(&self) -> BoxFuture<'_, Result<Vec<Branch>>>;
+
+    /// Returns only the current HEAD branch efficiently.
+    /// Much faster than branches() for repos with many branches.
+    fn head_branch(&self) -> BoxFuture<'_, Result<Option<Branch>>>;
 
     fn change_branch(&self, name: String) -> BoxFuture<'_, Result<()>>;
     fn create_branch(&self, name: String, base_branch: Option<String>)
@@ -1582,6 +1589,135 @@ impl GitRepository for RealGitRepository {
                 }
 
                 Ok(branches)
+            })
+            .boxed()
+    }
+
+    fn local_branches(&self) -> BoxFuture<'_, Result<Vec<Branch>>> {
+        let working_directory = self.working_directory();
+        let git_binary_path = self.any_git_binary_path.clone();
+        self.executor
+            .spawn(async move {
+                // Note: We intentionally omit %(upstream:track) here because it's extremely slow
+                // on repos with many remote branches (it computes ahead/behind for each branch).
+                // The tracking info will be available when branches() is called later.
+                let fields = [
+                    "%(HEAD)",
+                    "%(objectname)",
+                    "%(parent)",
+                    "%(refname)",
+                    "%(upstream)",
+                    "%(committerdate:unix)",
+                    "%(authorname)",
+                    "%(contents:subject)",
+                ]
+                .join("%00");
+                let args = vec![
+                    "for-each-ref",
+                    "refs/heads/**/*",
+                    "--format",
+                    &fields,
+                ];
+                let working_directory = working_directory?;
+                let output = new_smol_command(&git_binary_path)
+                    .current_dir(&working_directory)
+                    .args(args)
+                    .output()
+                    .await?;
+
+                anyhow::ensure!(
+                    output.status.success(),
+                    "Failed to get local branches:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+
+                let input = String::from_utf8_lossy(&output.stdout);
+
+                let mut branches = parse_branch_input(&input)?;
+                if branches.is_empty() {
+                    let args = vec!["symbolic-ref", "--quiet", "HEAD"];
+
+                    let output = new_smol_command(&git_binary_path)
+                        .current_dir(&working_directory)
+                        .args(args)
+                        .output()
+                        .await?;
+
+                    if output.status.success() {
+                        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+
+                        branches.push(Branch {
+                            ref_name: name.into(),
+                            is_head: true,
+                            upstream: None,
+                            most_recent_commit: None,
+                        });
+                    }
+                }
+
+                Ok(branches)
+            })
+            .boxed()
+    }
+
+    fn head_branch(&self) -> BoxFuture<'_, Result<Option<Branch>>> {
+        let working_directory = self.working_directory();
+        let git_binary_path = self.any_git_binary_path.clone();
+        self.executor
+            .spawn(async move {
+                let working_directory = working_directory?;
+
+                // First, get the current branch name via symbolic-ref
+                let output = new_smol_command(&git_binary_path)
+                    .current_dir(&working_directory)
+                    .args(["symbolic-ref", "--quiet", "HEAD"])
+                    .output()
+                    .await?;
+
+                if !output.status.success() {
+                    // Detached HEAD or no branch
+                    return Ok(None);
+                }
+
+                let ref_name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if ref_name.is_empty() {
+                    return Ok(None);
+                }
+
+                // Get branch details using for-each-ref for just this one branch
+                // Note: We skip %(upstream:track) for performance
+                let fields = [
+                    "%(HEAD)",
+                    "%(objectname)",
+                    "%(parent)",
+                    "%(refname)",
+                    "%(upstream)",
+                    "%(committerdate:unix)",
+                    "%(authorname)",
+                    "%(contents:subject)",
+                ]
+                .join("%00");
+
+                let output = new_smol_command(&git_binary_path)
+                    .current_dir(&working_directory)
+                    .args(["for-each-ref", &ref_name, "--format", &fields])
+                    .output()
+                    .await?;
+
+                if !output.status.success() {
+                    // Fall back to basic branch info
+                    return Ok(Some(Branch {
+                        ref_name: ref_name.into(),
+                        is_head: true,
+                        upstream: None,
+                        most_recent_commit: None,
+                    }));
+                }
+
+                let input = String::from_utf8_lossy(&output.stdout);
+                let mut branches = parse_branch_input(&input)?;
+
+                Ok(branches.pop())
             })
             .boxed()
     }
@@ -3215,6 +3351,14 @@ impl MapSeekTarget<RepoPath> for RepoPathDescendants<'_> {
     }
 }
 
+/// Parses branch information from git for-each-ref output.
+///
+/// Supports two formats:
+/// - Full format (with tracking): HEAD, objectname, parent, refname, upstream, upstream:track, committerdate, authorname, subject
+/// - Fast format (no tracking): HEAD, objectname, parent, refname, upstream, committerdate, authorname, subject
+///
+/// The function auto-detects which format is used by checking if the 6th field
+/// is a unix timestamp (fast format) or tracking info (full format).
 pub fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
     let mut branches = Vec::new();
     for line in input.split('\n') {
@@ -3237,13 +3381,34 @@ pub fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
         let Some(upstream_name) = fields.next().map(|f| f.to_string()) else {
             continue;
         };
-        let Some(upstream_tracking) = fields.next().and_then(|f| parse_upstream_track(f).ok())
-        else {
+
+        // Auto-detect format: if the next field parses as a timestamp, we're in fast mode
+        // (no upstream:track field). Otherwise, it's the tracking field.
+        let Some(maybe_tracking_or_date) = fields.next() else {
             continue;
         };
-        let Some(commiterdate) = fields.next().and_then(|f| f.parse::<i64>().ok()) else {
-            continue;
-        };
+
+        let (upstream_tracking, commiterdate) =
+            if let Ok(timestamp) = maybe_tracking_or_date.parse::<i64>() {
+                // Fast format: this field is the timestamp, no tracking info
+                let tracking = UpstreamTracking::Tracked(UpstreamTrackingStatus {
+                    ahead: 0,
+                    behind: 0,
+                });
+                (tracking, timestamp)
+            } else {
+                // Full format: this field is tracking info, next field is timestamp
+                let tracking = parse_upstream_track(maybe_tracking_or_date)
+                    .unwrap_or(UpstreamTracking::Tracked(UpstreamTrackingStatus {
+                        ahead: 0,
+                        behind: 0,
+                    }));
+                let Some(date) = fields.next().and_then(|f| f.parse::<i64>().ok()) else {
+                    continue;
+                };
+                (tracking, date)
+            };
+
         let Some(author_name) = fields.next().map(|f| f.to_string().into()) else {
             continue;
         };
@@ -3258,7 +3423,7 @@ pub fn parse_branch_input(input: &str) -> Result<Vec<Branch>> {
                 sha: head_sha,
                 subject,
                 commit_timestamp: commiterdate,
-                author_name: author_name,
+                author_name,
                 has_parent: !parent_sha.is_empty(),
             }),
             upstream: if upstream_name.is_empty() {

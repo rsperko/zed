@@ -145,16 +145,23 @@ impl BranchList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let all_branches_request = repository
+        // Queue fast requests first (before the slow branches() call)
+        let local_branches_request = repository
             .clone()
-            .map(|repository| repository.update(cx, |repository, _| repository.branches()));
+            .map(|repository| repository.update(cx, |repository, _| repository.local_branches()));
 
         let default_branch_request = repository.clone().map(|repository| {
             repository.update(cx, |repository, _| repository.default_branch(false))
         });
 
+        // Queue the slow request last so it doesn't block the fast ones
+        let all_branches_request = repository
+            .clone()
+            .map(|repository| repository.update(cx, |repository, _| repository.branches()));
+
+        // First task: load local branches quickly for immediate display
         cx.spawn_in(window, async move |this, cx| {
-            let mut all_branches = all_branches_request
+            let mut local_branches = local_branches_request
                 .context("No active repository")?
                 .await??;
             let default_branch = default_branch_request
@@ -164,6 +171,36 @@ impl BranchList {
                 .ok()
                 .flatten()
                 .flatten();
+
+            let local_branches = cx
+                .background_spawn(async move {
+                    local_branches.sort_by_key(|branch| {
+                        (
+                            !branch.is_head,
+                            branch
+                                .most_recent_commit
+                                .as_ref()
+                                .map(|commit| 0 - commit.commit_timestamp),
+                        )
+                    });
+                    local_branches
+                })
+                .await;
+
+            // Update picker with local branches first
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.picker.update(cx, |picker, cx| {
+                    picker.delegate.default_branch = default_branch.clone();
+                    picker.delegate.all_branches = Some(local_branches);
+                    picker.refresh(window, cx);
+                })
+            });
+
+            // Now fetch all branches (including remotes) in background
+            let mut all_branches = match all_branches_request {
+                Some(request) => request.await??,
+                None => return anyhow::Ok(()),
+            };
 
             let all_branches = cx
                 .background_spawn(async move {
@@ -182,7 +219,7 @@ impl BranchList {
 
                     all_branches.sort_by_key(|branch| {
                         (
-                            !branch.is_head, // Current branch (is_head=true) comes first
+                            !branch.is_head,
                             branch
                                 .most_recent_commit
                                 .as_ref()
@@ -194,6 +231,7 @@ impl BranchList {
                 })
                 .await;
 
+            // Update picker with full branch list
             let _ = this.update_in(cx, |this, window, cx| {
                 this.picker.update(cx, |picker, cx| {
                     picker.delegate.default_branch = default_branch;
