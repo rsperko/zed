@@ -425,6 +425,7 @@ pub struct GitJob {
 }
 
 #[derive(PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum GitJobKey {
     WriteIndex(Vec<RepoPath>),
     ReloadBufferDiffBases,
@@ -5487,12 +5488,42 @@ impl Repository {
 
     pub fn branches(&mut self) -> oneshot::Receiver<Result<Vec<Branch>>> {
         let id = self.id;
-        self.send_job(None, move |repo, _| async move {
+        self.send_job(Some("branches (all)".into()), move |repo, _| async move {
             match repo {
                 RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
                     backend.branches().await
                 }
                 RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    let response = client
+                        .request(proto::GitGetBranches {
+                            project_id: project_id.0,
+                            repository_id: id.to_proto(),
+                        })
+                        .await?;
+
+                    let branches = response
+                        .branches
+                        .into_iter()
+                        .map(|branch| proto_to_branch(&branch))
+                        .collect();
+
+                    Ok(branches)
+                }
+            }
+        })
+    }
+
+    /// Returns only local branches for fast initial UI display.
+    /// Use branches() to get the full list including remotes.
+    pub fn local_branches(&mut self) -> oneshot::Receiver<Result<Vec<Branch>>> {
+        let id = self.id;
+        self.send_job(Some("local_branches".into()), move |repo, _| async move {
+            match repo {
+                RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
+                    backend.local_branches().await
+                }
+                RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
+                    // For remote repos, just fetch all branches (no optimization needed)
                     let response = client
                         .request(proto::GitGetBranches {
                             project_id: project_id.0,
@@ -6599,8 +6630,8 @@ async fn compute_snapshot(
     backend: Arc<dyn GitRepository>,
 ) -> Result<(RepositorySnapshot, Vec<RepositoryEvent>)> {
     let mut events = Vec::new();
-    let branches = backend.branches().await?;
-    let branch = branches.into_iter().find(|branch| branch.is_head);
+    // Use head_branch() instead of branches() - much faster for repos with many branches
+    let branch = backend.head_branch().await?;
     let statuses = backend
         .status(&[RepoPath::from_rel_path(
             &RelPath::new(".".as_ref(), PathStyle::local()).unwrap(),

@@ -405,6 +405,28 @@ impl GitRepository for FakeGitRepository {
         })
     }
 
+    fn local_branches(&self) -> BoxFuture<'_, Result<Vec<Branch>>> {
+        self.branches()
+    }
+
+    fn head_branch(&self) -> BoxFuture<'_, Result<Option<Branch>>> {
+        self.with_state_async(false, |state| {
+            Ok(state.current_branch_name.as_ref().map(|branch_name| {
+                let ref_name = if branch_name.starts_with("refs/") {
+                    branch_name.into()
+                } else {
+                    format!("refs/heads/{branch_name}").into()
+                };
+                Branch {
+                    is_head: true,
+                    ref_name,
+                    most_recent_commit: None,
+                    upstream: None,
+                }
+            }))
+        })
+    }
+
     fn worktrees(&self) -> BoxFuture<'_, Result<Vec<Worktree>>> {
         self.with_state_async(false, |state| Ok(state.worktrees.clone()))
     }
