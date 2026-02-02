@@ -62,13 +62,7 @@ impl CliGitRepository {
         system_git_binary_path: Option<PathBuf>,
         executor: BackgroundExecutor,
     ) -> Option<Self> {
-        log::info!(
-            "CliGitRepository::new - system_git: {:?}, bundled_git: {:?}",
-            system_git_binary_path,
-            bundled_git_binary_path
-        );
         let any_git_binary_path = system_git_binary_path.clone().or(bundled_git_binary_path)?;
-        log::info!("CliGitRepository using git binary: {:?}", any_git_binary_path);
         let work_dir = dotgit_path.parent()?.to_path_buf();
 
         // Resolve gitfile if this is a worktree (dotgit_path is a file, not directory)
@@ -478,12 +472,10 @@ impl GitRepository for CliGitRepository {
     }
 
     fn branches(&self) -> BoxFuture<'_, Result<Vec<Branch>>> {
-        log::info!("CliGitRepository::branches() called with git binary: {:?}", self.any_git_binary_path);
         let working_directory = self.working_directory();
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                log::info!("branches() executing with working_dir: {:?}", working_directory);
                 let fields = [
                     "%(HEAD)",
                     "%(objectname)",
@@ -522,10 +514,7 @@ impl GitRepository for CliGitRepository {
                 }
 
                 let input = String::from_utf8_lossy(&output.stdout);
-                log::info!("branches() git output length: {} bytes", input.len());
-
                 let mut branches = parse_branch_input(&input)?;
-                log::info!("branches() parsed {} branches", branches.len());
                 if branches.is_empty() {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
@@ -548,6 +537,139 @@ impl GitRepository for CliGitRepository {
                 }
 
                 Ok(branches)
+            })
+            .boxed()
+    }
+
+    fn local_branches(&self) -> BoxFuture<'_, Result<Vec<Branch>>> {
+        let working_directory = self.working_directory();
+        let git_binary_path = self.any_git_binary_path.clone();
+        self.executor
+            .spawn(async move {
+                // Note: We intentionally omit %(upstream:track) here because it's extremely slow
+                // on repos with many remote branches (it computes ahead/behind for each branch).
+                // The tracking info will be available when branches() is called later.
+                let fields = [
+                    "%(HEAD)",
+                    "%(objectname)",
+                    "%(parent)",
+                    "%(refname)",
+                    "%(upstream)",
+                    "%(committerdate:unix)",
+                    "%(authorname)",
+                    "%(contents:subject)",
+                ]
+                .join("%00");
+                let args = vec![
+                    "for-each-ref",
+                    "refs/heads/**/*",
+                    "--format",
+                    &fields,
+                ];
+                let working_directory = working_directory?;
+                let output = new_smol_command(&git_binary_path)
+                    .current_dir(&working_directory)
+                    .args(args)
+                    .output()
+                    .await?;
+
+                if !output.status.success() {
+                    log::error!(
+                        "local_branches() git command failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    anyhow::bail!(
+                        "Failed to get local branches:\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+
+                let input = String::from_utf8_lossy(&output.stdout);
+                let mut branches = parse_branch_input(&input)?;
+                if branches.is_empty() {
+                    let args = vec!["symbolic-ref", "--quiet", "HEAD"];
+
+                    let output = new_smol_command(&git_binary_path)
+                        .current_dir(&working_directory)
+                        .args(args)
+                        .output()
+                        .await?;
+
+                    if output.status.success() {
+                        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+
+                        branches.push(Branch {
+                            ref_name: name.into(),
+                            is_head: true,
+                            upstream: None,
+                            most_recent_commit: None,
+                        });
+                    }
+                }
+
+                Ok(branches)
+            })
+            .boxed()
+    }
+
+    fn head_branch(&self) -> BoxFuture<'_, Result<Option<Branch>>> {
+        let working_directory = self.working_directory();
+        let git_binary_path = self.any_git_binary_path.clone();
+        self.executor
+            .spawn(async move {
+                let working_directory = working_directory?;
+
+                // First, get the current branch name via symbolic-ref
+                let output = new_smol_command(&git_binary_path)
+                    .current_dir(&working_directory)
+                    .args(["symbolic-ref", "--quiet", "HEAD"])
+                    .output()
+                    .await?;
+
+                if !output.status.success() {
+                    // Detached HEAD or no branch
+                    return Ok(None);
+                }
+
+                let ref_name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if ref_name.is_empty() {
+                    return Ok(None);
+                }
+
+                // Get branch details using for-each-ref for just this one branch
+                // Note: We skip %(upstream:track) for performance
+                let fields = [
+                    "%(HEAD)",
+                    "%(objectname)",
+                    "%(parent)",
+                    "%(refname)",
+                    "%(upstream)",
+                    "%(committerdate:unix)",
+                    "%(authorname)",
+                    "%(contents:subject)",
+                ]
+                .join("%00");
+
+                let output = new_smol_command(&git_binary_path)
+                    .current_dir(&working_directory)
+                    .args(["for-each-ref", &ref_name, "--format", &fields])
+                    .output()
+                    .await?;
+
+                if !output.status.success() {
+                    // Fall back to basic branch info
+                    return Ok(Some(Branch {
+                        ref_name: ref_name.into(),
+                        is_head: true,
+                        upstream: None,
+                        most_recent_commit: None,
+                    }));
+                }
+
+                let input = String::from_utf8_lossy(&output.stdout);
+                let mut branches = parse_branch_input(&input)?;
+
+                Ok(branches.pop())
             })
             .boxed()
     }
