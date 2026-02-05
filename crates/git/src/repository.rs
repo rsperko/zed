@@ -46,7 +46,7 @@ pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 /// %P - Parent hashes
 /// %D - Ref names
 /// %x00 - Null byte separator, used to split up commit data
-static GRAPH_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D";
+pub(crate) static GRAPH_COMMIT_FORMAT: &str = "--format=%H%x00%P%x00%D";
 
 /// Number of commits to load per chunk for the git graph.
 pub const GRAPH_CHUNK_SIZE: usize = 1000;
@@ -70,9 +70,9 @@ pub struct InitialGraphCommitData {
     pub ref_names: Vec<SharedString>,
 }
 
-struct CommitDataRequest {
-    sha: Oid,
-    response_tx: oneshot::Sender<Result<GraphCommitData>>,
+pub(crate) struct CommitDataRequest {
+    pub(crate) sha: Oid,
+    pub(crate) response_tx: oneshot::Sender<Result<GraphCommitData>>,
 }
 
 pub struct CommitDataReader {
@@ -81,6 +81,16 @@ pub struct CommitDataReader {
 }
 
 impl CommitDataReader {
+    pub(crate) fn new(
+        request_tx: smol::channel::Sender<CommitDataRequest>,
+        task: Task<()>,
+    ) -> Self {
+        Self {
+            request_tx,
+            _task: task,
+        }
+    }
+
     pub async fn read(&self, sha: Oid) -> Result<GraphCommitData> {
         let (response_tx, response_rx) = oneshot::channel();
         self.request_tx
@@ -562,7 +572,7 @@ pub enum LogSource {
 }
 
 impl LogSource {
-    fn get_arg(&self) -> Result<&str> {
+    pub(crate) fn get_arg(&self) -> Result<&str> {
         match self {
             LogSource::All => Ok("--all"),
             LogSource::Branch(branch) => Ok(branch.as_str()),
@@ -2890,7 +2900,7 @@ impl GitRepository for RealGitRepository {
     }
 }
 
-async fn run_commit_data_reader(
+pub(crate) async fn run_commit_data_reader(
     git_binary_path: PathBuf,
     working_directory: PathBuf,
     executor: BackgroundExecutor,
@@ -2975,7 +2985,7 @@ async fn read_single_commit_response<R: smol::io::AsyncBufRead + Unpin>(
         .ok_or_else(|| anyhow!("failed to parse commit {}", sha))
 }
 
-fn parse_initial_graph_output<'a>(
+pub(crate) fn parse_initial_graph_output<'a>(
     lines: impl Iterator<Item = &'a str>,
 ) -> Vec<Arc<InitialGraphCommitData>> {
     lines
@@ -3196,7 +3206,7 @@ impl GitBinary {
         Ok(String::from_utf8(output.stdout)?)
     }
 
-    fn build_command<S>(&self, args: impl IntoIterator<Item = S>) -> util::command::Command
+    pub(crate) fn build_command<S>(&self, args: impl IntoIterator<Item = S>) -> util::command::Command
     where
         S: AsRef<OsStr>,
     {

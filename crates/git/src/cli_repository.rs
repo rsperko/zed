@@ -32,13 +32,15 @@ use util::rel_path::RelPath;
 use util::ResultExt;
 
 use crate::repository::{
-    AskPassDelegate, AskPassResult, AskPassSession, Branch, CommitDetails, CommitDiff, CommitFile,
-    CommitOptions, DiffType, FetchOptions, FileHistory, FileHistoryEntry,
+    AskPassDelegate, AskPassResult, AskPassSession, Branch, CommitDataReader, CommitDetails,
+    CommitDiff, CommitFile, CommitOptions, DiffType, FetchOptions, FileHistory, FileHistoryEntry,
     GitBinary, GitBinaryCommandError, GitRepository, GitRepositoryCheckpoint,
-    PushOptions, Remote, RemoteCommandOutput, RepoPath, ResetMode,
-    Worktree, checkpoint_author_envs, exclude_files, git_status_args,
-    is_binary_content, parse_branch_input, REMOTE_CANCELLED_BY_USER,
+    InitialGraphCommitData, LogOrder, LogSource, PushOptions, Remote, RemoteCommandOutput,
+    RepoPath, ResetMode, Worktree, checkpoint_author_envs, exclude_files, git_status_args,
+    is_binary_content, parse_branch_input, parse_initial_graph_output, run_commit_data_reader,
+    GRAPH_CHUNK_SIZE, GRAPH_COMMIT_FORMAT, REMOTE_CANCELLED_BY_USER,
 };
+use smol::channel::Sender;
 
 /// Git repository implementation that uses only the git CLI.
 ///
@@ -1931,6 +1933,89 @@ impl GitRepository for CliGitRepository {
                 Ok(None)
             })
             .boxed()
+    }
+
+    fn initial_graph_data(
+        &self,
+        log_source: LogSource,
+        log_order: LogOrder,
+        request_tx: Sender<Vec<Arc<InitialGraphCommitData>>>,
+    ) -> BoxFuture<'_, Result<()>> {
+        let git_binary_path = self.any_git_binary_path.clone();
+        let working_directory = self.work_dir.clone();
+        let executor = self.executor.clone();
+
+        async move {
+            let git = GitBinary::new(git_binary_path, working_directory, executor);
+
+            let mut command = git.build_command([
+                "log",
+                GRAPH_COMMIT_FORMAT,
+                log_order.as_arg(),
+                log_source.get_arg()?,
+            ]);
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::null());
+
+            let mut child = command.spawn()?;
+            let stdout = child.stdout.take().context("failed to get stdout")?;
+            let mut reader = BufReader::new(stdout);
+
+            let mut line_buffer = String::new();
+            let mut lines: Vec<String> = Vec::with_capacity(GRAPH_CHUNK_SIZE);
+
+            loop {
+                line_buffer.clear();
+                let bytes_read = reader.read_line(&mut line_buffer).await?;
+
+                if bytes_read == 0 {
+                    if !lines.is_empty() {
+                        let commits = parse_initial_graph_output(lines.iter().map(|s| s.as_str()));
+                        if request_tx.send(commits).await.is_err() {
+                            log::warn!(
+                                "initial_graph_data: receiver dropped while sending commits"
+                            );
+                        }
+                    }
+                    break;
+                }
+
+                let line = line_buffer.trim_end_matches('\n').to_string();
+                lines.push(line);
+
+                if lines.len() >= GRAPH_CHUNK_SIZE {
+                    let commits = parse_initial_graph_output(lines.iter().map(|s| s.as_str()));
+                    if request_tx.send(commits).await.is_err() {
+                        log::warn!("initial_graph_data: receiver dropped while streaming commits");
+                        break;
+                    }
+                    lines.clear();
+                }
+            }
+
+            child.status().await?;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn commit_data_reader(&self) -> Result<CommitDataReader> {
+        let git_binary_path = self.any_git_binary_path.clone();
+        let working_directory = self.work_dir.clone();
+        let executor = self.executor.clone();
+
+        let (request_tx, request_rx) = smol::channel::bounded(64);
+
+        let task = self.executor.spawn(async move {
+            if let Err(error) =
+                run_commit_data_reader(git_binary_path, working_directory, executor, request_rx)
+                    .await
+            {
+                log::error!("commit data reader failed: {error:?}");
+            }
+        });
+
+        Ok(CommitDataReader::new(request_tx, task))
     }
 }
 
