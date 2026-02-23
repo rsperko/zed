@@ -926,8 +926,22 @@ pub fn open_repository(
         )?));
     }
 
-    // Standard repository - use libgit2 backend
-    Some(Arc::new(RealGitRepository::new(
+    // Try libgit2 first, fall back to CLI if it fails
+    // (catches reftable repos that weren't detected above)
+    if let Some(repo) = RealGitRepository::new(
+        dotgit_path,
+        bundled_git_binary_path.clone(),
+        system_git_binary_path.clone(),
+        executor.clone(),
+    ) {
+        return Some(Arc::new(repo));
+    }
+
+    log::warn!(
+        "libgit2 failed to open {:?}, falling back to CLI backend",
+        dotgit_path
+    );
+    Some(Arc::new(crate::cli_repository::CliGitRepository::new(
         dotgit_path,
         bundled_git_binary_path,
         system_git_binary_path,
