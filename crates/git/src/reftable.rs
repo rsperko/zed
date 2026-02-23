@@ -45,9 +45,21 @@ pub fn resolve_git_dir(git_dir: &Path) -> PathBuf {
 pub fn is_reftable_repo(git_dir: &Path) -> bool {
     let resolved_dir = resolve_git_dir(git_dir);
 
-    // Check for reftable directory - this is the most reliable indicator
     if resolved_dir.join("reftable").is_dir() {
         return true;
+    }
+
+    // For worktrees, the reftable/ dir lives in the common (parent) git directory
+    if let Ok(commondir_content) = std::fs::read_to_string(resolved_dir.join("commondir")) {
+        let commondir_path = commondir_content.trim();
+        let common_dir = if Path::new(commondir_path).is_absolute() {
+            PathBuf::from(commondir_path)
+        } else {
+            resolved_dir.join(commondir_path)
+        };
+        if common_dir.join("reftable").is_dir() {
+            return true;
+        }
     }
 
     // Check HEAD for .invalid reference as a secondary indicator
@@ -131,6 +143,54 @@ mod tests {
 
         // Should detect reftable through the gitfile
         assert!(is_reftable_repo(&gitfile_path));
+    }
+
+    #[test]
+    fn test_worktree_commondir_reftable() {
+        // Simulate a worktree where the resolved git dir (.git/worktrees/<name>)
+        // has a commondir file pointing to the parent .git/ which has reftable/
+        let temp_dir = TempDir::new().unwrap();
+
+        // Create the main .git directory with reftable/
+        let main_git_dir = temp_dir.path().join(".git");
+        fs::create_dir(&main_git_dir).unwrap();
+        fs::create_dir(main_git_dir.join("reftable")).unwrap();
+
+        // Create worktree git dir at .git/worktrees/my-branch
+        let worktree_git_dir = main_git_dir.join("worktrees").join("my-branch");
+        fs::create_dir_all(&worktree_git_dir).unwrap();
+
+        // commondir points back to the parent .git/ (relative path, as git does)
+        fs::write(worktree_git_dir.join("commondir"), "../..\n").unwrap();
+        fs::write(
+            worktree_git_dir.join("HEAD"),
+            "ref: refs/heads/my-branch\n",
+        )
+        .unwrap();
+
+        // The worktree git dir itself has no reftable/, but commondir leads to one
+        assert!(is_reftable_repo(&worktree_git_dir));
+    }
+
+    #[test]
+    fn test_worktree_commondir_non_reftable() {
+        // Same structure but the parent .git/ does not have reftable/
+        let temp_dir = TempDir::new().unwrap();
+
+        let main_git_dir = temp_dir.path().join(".git");
+        fs::create_dir(&main_git_dir).unwrap();
+        fs::create_dir(main_git_dir.join("refs")).unwrap();
+
+        let worktree_git_dir = main_git_dir.join("worktrees").join("my-branch");
+        fs::create_dir_all(&worktree_git_dir).unwrap();
+        fs::write(worktree_git_dir.join("commondir"), "../..\n").unwrap();
+        fs::write(
+            worktree_git_dir.join("HEAD"),
+            "ref: refs/heads/my-branch\n",
+        )
+        .unwrap();
+
+        assert!(!is_reftable_repo(&worktree_git_dir));
     }
 
     #[test]
