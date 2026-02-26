@@ -1756,7 +1756,7 @@ impl GitRepository for RealGitRepository {
                     &fields,
                 ];
                 let working_directory = working_directory?;
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(args)
                     .output()
@@ -1774,7 +1774,7 @@ impl GitRepository for RealGitRepository {
                 if branches.is_empty() {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .args(args)
                         .output()
@@ -1805,7 +1805,7 @@ impl GitRepository for RealGitRepository {
                 let working_directory = working_directory?;
 
                 // First, get the current branch name via symbolic-ref
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["symbolic-ref", "--quiet", "HEAD"])
                     .output()
@@ -1835,7 +1835,7 @@ impl GitRepository for RealGitRepository {
                 ]
                 .join("%00");
 
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["for-each-ref", &ref_name, "--format", &fields])
                     .output()

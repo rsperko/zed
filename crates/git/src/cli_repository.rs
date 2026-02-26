@@ -21,13 +21,13 @@ use text::LineEnding;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::process::Stdio;
+use util::command::Stdio;
 use std::{
     future,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use util::command::new_smol_command;
+use util::command::new_command;
 use util::rel_path::RelPath;
 use util::ResultExt;
 
@@ -140,7 +140,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 // Check if it's a symlink first
-                let ls_output = new_smol_command(&git_binary_path)
+                let ls_output = new_command(&git_binary_path)
                     .current_dir(&work_dir)
                     .args(["--no-optional-locks", "ls-files", "-s", "--"])
                     .arg(path.as_unix_str())
@@ -155,7 +155,7 @@ impl GitRepository for CliGitRepository {
                     }
                 }
 
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&work_dir)
                     .args([
                         "--no-optional-locks",
@@ -181,7 +181,7 @@ impl GitRepository for CliGitRepository {
 
         self.executor
             .spawn(async move {
-                let ls_output = new_smol_command(&git_binary_path)
+                let ls_output = new_command(&git_binary_path)
                     .current_dir(&work_dir)
                     .args(["--no-optional-locks", "ls-tree", "HEAD", "--"])
                     .arg(path.as_unix_str())
@@ -196,7 +196,7 @@ impl GitRepository for CliGitRepository {
                     }
                 }
 
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&work_dir)
                     .args([
                         "--no-optional-locks",
@@ -222,7 +222,7 @@ impl GitRepository for CliGitRepository {
 
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&work_dir)
                     .args(["--no-optional-locks", "cat-file", "-p", &oid.to_string()])
                     .output()
@@ -256,7 +256,7 @@ impl GitRepository for CliGitRepository {
                 let mode = if is_executable { "100755" } else { "100644" };
 
                 if let Some(content) = content {
-                    let mut child = new_smol_command(&git_binary_path)
+                    let mut child = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .envs(env.iter())
                         .args(["hash-object", "-w", "--stdin"])
@@ -270,7 +270,7 @@ impl GitRepository for CliGitRepository {
                     let output = child.output().await?.stdout;
                     let sha = std::str::from_utf8(&output)?.trim();
 
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .envs(env.iter())
                         .args(["update-index", "--add", "--cacheinfo", mode, sha])
@@ -284,7 +284,7 @@ impl GitRepository for CliGitRepository {
                         String::from_utf8_lossy(&output.stderr)
                     );
                 } else {
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .envs(env.iter())
                         .args(["update-index", "--force-remove"])
@@ -310,7 +310,7 @@ impl GitRepository for CliGitRepository {
 
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&work_dir)
                     .args(["remote", "get-url", &name])
                     .output()
@@ -332,7 +332,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 let working_directory = working_directory?;
-                let mut process = new_smol_command(&git_binary_path)
+                let mut process = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args([
                         "--no-optional-locks",
@@ -393,7 +393,7 @@ impl GitRepository for CliGitRepository {
         };
         let args = git_status_args(path_prefixes);
         self.executor.spawn(async move {
-            let output = new_smol_command(&git_binary_path)
+            let output = new_command(&git_binary_path)
                 .current_dir(working_directory)
                 .args(args)
                 .output()
@@ -436,7 +436,7 @@ impl GitRepository for CliGitRepository {
 
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(working_directory)
                     .args(args)
                     .output()
@@ -457,7 +457,7 @@ impl GitRepository for CliGitRepository {
         let working_directory = self.working_directory();
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(working_directory?)
                     .args(&["stash", "list", "--pretty=format:%gd%x00%H%x00%ct%x00%s"])
                     .output()
@@ -498,7 +498,7 @@ impl GitRepository for CliGitRepository {
                     &fields,
                 ];
                 let working_directory = working_directory?;
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(args)
                     .output()
@@ -520,7 +520,7 @@ impl GitRepository for CliGitRepository {
                 if branches.is_empty() {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .args(args)
                         .output()
@@ -569,7 +569,7 @@ impl GitRepository for CliGitRepository {
                     &fields,
                 ];
                 let working_directory = working_directory?;
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(args)
                     .output()
@@ -591,7 +591,7 @@ impl GitRepository for CliGitRepository {
                 if branches.is_empty() {
                     let args = vec!["symbolic-ref", "--quiet", "HEAD"];
 
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .args(args)
                         .output()
@@ -622,7 +622,7 @@ impl GitRepository for CliGitRepository {
                 let working_directory = working_directory?;
 
                 // First, get the current branch name via symbolic-ref
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["symbolic-ref", "--quiet", "HEAD"])
                     .output()
@@ -652,7 +652,7 @@ impl GitRepository for CliGitRepository {
                 ]
                 .join("%00");
 
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["for-each-ref", &ref_name, "--format", &fields])
                     .output()
@@ -686,7 +686,7 @@ impl GitRepository for CliGitRepository {
                 let working_directory = working_directory?;
 
                 // Check for local branch first
-                let local_check = new_smol_command(&git_binary_path)
+                let local_check = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["rev-parse", "--verify", &format!("refs/heads/{}", name)])
                     .output()
@@ -700,7 +700,7 @@ impl GitRepository for CliGitRepository {
                 }
 
                 // Check for remote branch
-                let remote_check = new_smol_command(&git_binary_path)
+                let remote_check = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["rev-parse", "--verify", &format!("refs/remotes/{}", name)])
                     .output()
@@ -789,7 +789,7 @@ impl GitRepository for CliGitRepository {
         let working_directory = self.working_directory();
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(working_directory?)
                     .args(&["--no-optional-locks", "worktree", "list", "--porcelain"])
                     .output()
@@ -829,7 +829,7 @@ impl GitRepository for CliGitRepository {
         }
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(working_directory?)
                     .args(args)
                     .output()
@@ -840,6 +840,54 @@ impl GitRepository for CliGitRepository {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree add failed: {stderr}");
                 }
+            })
+            .boxed()
+    }
+
+    fn remove_worktree(&self, path: PathBuf, force: bool) -> BoxFuture<'_, Result<()>> {
+        let git_binary_path = self.any_git_binary_path.clone();
+        let working_directory = self.working_directory();
+        let executor = self.executor.clone();
+
+        self.executor
+            .spawn(async move {
+                let mut args: Vec<OsString> = vec![
+                    "--no-optional-locks".into(),
+                    "worktree".into(),
+                    "remove".into(),
+                ];
+                if force {
+                    args.push("--force".into());
+                }
+                args.push("--".into());
+                args.push(path.as_os_str().into());
+                GitBinary::new(git_binary_path, working_directory?, executor)
+                    .run(args)
+                    .await?;
+                anyhow::Ok(())
+            })
+            .boxed()
+    }
+
+    fn rename_worktree(&self, old_path: PathBuf, new_path: PathBuf) -> BoxFuture<'_, Result<()>> {
+        let git_binary_path = self.any_git_binary_path.clone();
+        let working_directory = self.working_directory();
+        let executor = self.executor.clone();
+
+        self.executor
+            .spawn(async move {
+                let args: Vec<OsString> = vec![
+                    "--no-optional-locks".into(),
+                    "worktree".into(),
+                    "move".into(),
+                    "--".into(),
+                    old_path.as_os_str().into(),
+                    new_path.as_os_str().into(),
+                ];
+                GitBinary::new(git_binary_path, working_directory?, executor)
+                    .run(args)
+                    .await?;
+                anyhow::Ok(())
             })
             .boxed()
     }
@@ -858,7 +906,7 @@ impl GitRepository for CliGitRepository {
                 ResetMode::Soft => "--soft",
             };
 
-            let output = new_smol_command(&self.any_git_binary_path)
+            let output = new_command(&self.any_git_binary_path)
                 .envs(env.iter())
                 .current_dir(&working_directory?)
                 .args(["reset", mode_flag, &commit])
@@ -887,7 +935,7 @@ impl GitRepository for CliGitRepository {
                 return Ok(());
             }
 
-            let output = new_smol_command(&git_binary_path)
+            let output = new_command(&git_binary_path)
                 .current_dir(&working_directory?)
                 .envs(env.iter())
                 .args(["checkout", &commit, "--"])
@@ -910,7 +958,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 let working_directory = working_directory?;
-                let output = new_smol_command(git_binary_path)
+                let output = new_command(git_binary_path)
                     .current_dir(&working_directory)
                     .args([
                         "--no-optional-locks",
@@ -949,7 +997,7 @@ impl GitRepository for CliGitRepository {
         };
         let git_binary_path = self.any_git_binary_path.clone();
         cx.background_spawn(async move {
-            let show_output = new_smol_command(&git_binary_path)
+            let show_output = new_command(&git_binary_path)
                 .current_dir(&working_directory)
                 .args([
                     "--no-optional-locks",
@@ -972,7 +1020,7 @@ impl GitRepository for CliGitRepository {
             let changes = parse_git_diff_name_status(&show_stdout);
             let parent_sha = format!("{}^", commit);
 
-            let mut cat_file_process = new_smol_command(&git_binary_path)
+            let mut cat_file_process = new_command(&git_binary_path)
                 .current_dir(&working_directory)
                 .args(["--no-optional-locks", "cat-file", "--batch=%(objectsize)"])
                 .stdin(Stdio::piped())
@@ -1138,7 +1186,7 @@ impl GitRepository for CliGitRepository {
 
                 args.push("--");
 
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(&args)
                     .arg(path.as_unix_str())
@@ -1194,7 +1242,7 @@ impl GitRepository for CliGitRepository {
                     DiffType::HeadToWorktree => None,
                 };
 
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory?)
                     .args(["diff"])
                     .args(args)
@@ -1221,7 +1269,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 if !paths.is_empty() {
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory?)
                         .envs(env.iter())
                         .args(["update-index", "--add", "--remove", "--"])
@@ -1250,7 +1298,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 if !paths.is_empty() {
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory?)
                         .envs(env.iter())
                         .args(["reset", "--quiet", "--"])
@@ -1289,7 +1337,7 @@ impl GitRepository for CliGitRepository {
             {
                 let hook_abs_path = git_dir.join("hooks").join(hook.as_str());
                 if hook_abs_path.is_file() {
-                    let output = new_smol_command(&hook_abs_path)
+                    let output = new_command(&hook_abs_path)
                         .envs(env.iter())
                         .current_dir(&working_directory)
                         .output()
@@ -1329,15 +1377,15 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         let executor = self.executor.clone();
         async move {
-            let mut cmd = new_smol_command(git_binary_path);
+            let mut cmd = new_command(git_binary_path);
             cmd.current_dir(&working_directory?)
                 .envs(env.iter())
                 .args(["commit", "--quiet", "-m"])
                 .arg(&message.to_string())
                 .arg("--cleanup=strip")
                 .arg("--no-verify")
-                .stdout(smol::process::Stdio::piped())
-                .stderr(smol::process::Stdio::piped());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
 
             if options.amend {
                 cmd.arg("--amend");
@@ -1367,7 +1415,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                let mut cmd = new_smol_command(&git_binary_path);
+                let mut cmd = new_command(&git_binary_path);
                 cmd.current_dir(&working_directory?)
                     .envs(env.iter())
                     .args(["stash", "push", "--quiet"])
@@ -1396,7 +1444,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                let mut cmd = new_smol_command(git_binary_path);
+                let mut cmd = new_command(git_binary_path);
                 let mut args = vec!["stash".to_string(), "pop".to_string()];
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
@@ -1426,7 +1474,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                let mut cmd = new_smol_command(git_binary_path);
+                let mut cmd = new_command(git_binary_path);
                 let mut args = vec!["stash".to_string(), "apply".to_string()];
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
@@ -1456,7 +1504,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                let mut cmd = new_smol_command(git_binary_path);
+                let mut cmd = new_command(git_binary_path);
                 let mut args = vec!["stash".to_string(), "drop".to_string()];
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
@@ -1493,7 +1541,7 @@ impl GitRepository for CliGitRepository {
         async move {
             let git_binary_path = git_binary_path.context("git not found on $PATH, can't push")?;
             let working_directory = working_directory?;
-            let mut command = new_smol_command(git_binary_path);
+            let mut command = new_command(git_binary_path);
             command
                 .envs(env.iter())
                 .current_dir(&working_directory)
@@ -1504,9 +1552,9 @@ impl GitRepository for CliGitRepository {
                 }))
                 .arg(remote_name)
                 .arg(format!("{}:{}", branch_name, remote_branch_name))
-                .stdin(smol::process::Stdio::null())
-                .stdout(smol::process::Stdio::piped())
-                .stderr(smol::process::Stdio::piped());
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
 
             run_git_command(env, ask_pass, command, executor).await
         }
@@ -1527,7 +1575,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.system_git_binary_path.clone();
         async move {
             let git_binary_path = git_binary_path.context("git not found on $PATH, can't pull")?;
-            let mut command = new_smol_command(git_binary_path);
+            let mut command = new_command(git_binary_path);
             command
                 .envs(env.iter())
                 .current_dir(&working_directory?)
@@ -1540,8 +1588,8 @@ impl GitRepository for CliGitRepository {
             command
                 .arg(remote_name)
                 .args(branch_name)
-                .stdout(smol::process::Stdio::piped())
-                .stderr(smol::process::Stdio::piped());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
 
             run_git_command(env, ask_pass, command, executor).await
         }
@@ -1561,13 +1609,13 @@ impl GitRepository for CliGitRepository {
         let executor = cx.background_executor().clone();
         async move {
             let git_binary_path = git_binary_path.context("git not found on $PATH, can't fetch")?;
-            let mut command = new_smol_command(git_binary_path);
+            let mut command = new_command(git_binary_path);
             command
                 .envs(env.iter())
                 .current_dir(&working_directory?)
                 .args(["fetch", &remote_name])
-                .stdout(smol::process::Stdio::piped())
-                .stderr(smol::process::Stdio::piped());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
 
             run_git_command(env, ask_pass, command, executor).await
         }
@@ -1580,7 +1628,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 let working_directory = working_directory?;
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["rev-parse", "--abbrev-ref"])
                     .arg(format!("{branch}@{{push}}"))
@@ -1607,7 +1655,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 let working_directory = working_directory?;
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["config", "--get"])
                     .arg(format!("branch.{branch}.remote"))
@@ -1631,7 +1679,7 @@ impl GitRepository for CliGitRepository {
         self.executor
             .spawn(async move {
                 let working_directory = working_directory?;
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory)
                     .args(["remote", "-v"])
                     .output()
@@ -1665,7 +1713,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory?)
                     .args(["remote", "remove", &name])
                     .output()
@@ -1686,7 +1734,7 @@ impl GitRepository for CliGitRepository {
         let git_binary_path = self.any_git_binary_path.clone();
         self.executor
             .spawn(async move {
-                let output = new_smol_command(&git_binary_path)
+                let output = new_command(&git_binary_path)
                     .current_dir(&working_directory?)
                     .args(["remote", "add", &name, &url])
                     .output()
@@ -1709,7 +1757,7 @@ impl GitRepository for CliGitRepository {
             .spawn(async move {
                 let working_directory = working_directory?;
                 let git_cmd = async |args: &[&str]| -> Result<String> {
-                    let output = new_smol_command(&git_binary_path)
+                    let output = new_command(&git_binary_path)
                         .current_dir(&working_directory)
                         .args(args)
                         .output()
@@ -2022,7 +2070,7 @@ impl GitRepository for CliGitRepository {
 async fn run_git_command(
     env: Arc<HashMap<String, String>>,
     ask_pass: AskPassDelegate,
-    mut command: smol::process::Command,
+    mut command: util::command::Command,
     executor: BackgroundExecutor,
 ) -> Result<RemoteCommandOutput> {
     if env.contains_key("GIT_ASKPASS") {
