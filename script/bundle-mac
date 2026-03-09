@@ -236,7 +236,7 @@ function sign_app_binaries() {
         open "$app_path"
     fi
 
-    if [[ "$target_dir" = "debug" ]]; then
+    if [[ "$target_dir" = "debug" ]] || [ "$local_install" = true ]; then
         echo "Debug build detected - skipping DMG creation and signing"
         if [ "$local_install" = false ]; then
             echo "Created application bundle:"
